@@ -1,0 +1,25 @@
+# ── أسرار وإعدادات محلية ──
+.env
+*.secret
+
+# ── بيانات السيرفر المحلي (لا تُرفع للـ Git) ──
+data/
+run/
+out/
+world/
+world_nether/
+world_the_end/
+logs/
+playit-data/
+artifacts/
+playit/
+*.jar
+!gradle/wrapper/*.jar
+*.zip
+
+# ── نظام ──
+.DS_Store
+Thumbs.db
+*.log
+__pycache__/
+node_modules/

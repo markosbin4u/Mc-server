@@ -1,0 +1,197 @@
+name: Server Control (timer & remote stop)
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  لوحة تحكم السيرفر دون الدخول إلى الـ runner:
+#   • جدولة تلقائية: يشغّل السيرفر في ساعات محدّدة كل يوم (cron كل 30 دقيقة)
+#   • إيقاف/تمديد لطيف عن بُعد (عبر متغيّرات المستودع MC_STOP / MC_EXTEND)
+#   • إيقاف قسري لو تجاوز التشغيل الحدّ الأقصى للمدة
+#
+#  كل الإعدادات اختيارية وتُضبط من: Settings → Secrets and variables → Actions → Variables
+#   TIMER_ENABLED=true        تفعيل الجدولة
+#   TIMER_TZ=Africa/Algiers   المنطقة الزمنية
+#   TIMER_START_HOUR=8        ساعة البدء اليومية (0-23)
+#   TIMER_STOP_HOUR=23        ساعة التوقف (يُغلق التشغيل الجديد بعدها)
+#   TIMER_MAX_MINUTES=330     أقصى مدة للتشغيل الواحد (الحد الآمن لـ Actions = 350)
+#   TIMER_DURATION=300        المدة المطلوبة لكل تشغيل
+#   TIMER_ONLINE_MODE=true    حسابات أصلية فقط
+#   TIMER_MAX_PLAYERS=10
+#   TIMER_REPO / TIMER_BRANCH  (لو أردت التحكم بمستودع/فرع آخر)
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "ماذا أفعل؟"
+        type: choice
+        required: true
+        default: status
+        options: [status, start, stop, extend]
+      duration_minutes:
+        description: "المدة عند التشغيل (دقائق)"
+        required: false
+        default: "300"
+      online_mode:
+        description: "حسابات أصلية فقط؟"
+        type: boolean
+        required: false
+        default: true
+      max_players:
+        description: "أقصى عدد لاعبين"
+        required: false
+        default: "10"
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: server-control
+  cancel-in-progress: false
+
+env:
+  TARGET_REPO: ${{ vars.TIMER_REPO || github.repository }}
+  TARGET_BRANCH: ${{ vars.TIMER_BRANCH || github.ref_name }}
+  TIMER_ENABLED: ${{ vars.TIMER_ENABLED || 'false' }}
+  TIMER_TZ: ${{ vars.TIMER_TZ || 'Africa/Algiers' }}
+  TIMER_START_HOUR: ${{ vars.TIMER_START_HOUR || '8' }}
+  TIMER_STOP_HOUR: ${{ vars.TIMER_STOP_HOUR || '23' }}
+  TIMER_MAX_MINUTES: ${{ vars.TIMER_MAX_MINUTES || '330' }}
+  TIMER_DURATION: ${{ vars.TIMER_DURATION || '300' }}
+  TIMER_ONLINE_MODE: ${{ vars.TIMER_ONLINE_MODE || 'true' }}
+  TIMER_MAX_PLAYERS: ${{ vars.TIMER_MAX_PLAYERS || '10' }}
+  WORKFLOW_FILE: minecraft.yml
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Inspect current state
+        id: state
+        run: |
+          set -euo pipefail
+          echo "▸ المستودع: $TARGET_REPO"
+
+          RUNS="$(gh run list --repo "$TARGET_REPO" --workflow "$WORKFLOW_FILE" \
+                    --limit 30 --json databaseId,status,createdAt,displayTitle 2>/dev/null || echo '[]')"
+
+          ACTIVE="$(jq -r '[.[] | select(.status == "in_progress" or .status == "queued")] | sort_by(.createdAt) | last // empty | "\(.databaseId)|\(.createdAt)|\(.status)"' <<<"$RUNS")"
+
+          if [ -n "$ACTIVE" ]; then
+            RUN_ID="${ACTIVE%%|*}"; REST="${ACTIVE#*|}"; CREATED="${REST%%|*}"; STATUS="${REST##*|}"
+            ELAPSED=$(( ( $(date -u +%s) - $(date -u -d "$CREATED" +%s) ) / 60 ))
+            echo "running=true"              >> "$GITHUB_OUTPUT"
+            echo "run_id=$RUN_ID"            >> "$GITHUB_OUTPUT"
+            echo "elapsed=$ELAPSED"          >> "$GITHUB_OUTPUT"
+            echo "status=$STATUS"            >> "$GITHUB_OUTPUT"
+            echo "✔ هناك تشغيل نشط: #$RUN_ID ($STATUS) — مضى ${ELAPSED} دقيقة"
+          else
+            echo "running=false"             >> "$GITHUB_OUTPUT"
+            echo "ℹ لا يوجد سيرفر يعمل حاليًا"
+          fi
+
+          HOUR="$(TZ="$TIMER_TZ" date +%-H)"
+          echo "hour=$HOUR" >> "$GITHUB_OUTPUT"
+          echo "▸ الساعة الآن ($TIMER_TZ): $HOUR"
+
+      - name: Decide action
+        id: decide
+        run: |
+          set -euo pipefail
+          RUNNING="${{ steps.state.outputs.running }}"
+          ELAPSED="${{ steps.state.outputs.elapsed || 0 }}"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            ACTION="${{ inputs.action }}"
+            echo "▸ إجراء يدوي: $ACTION"
+          else
+            if [ "$RUNNING" = "true" ]; then
+              if [ "$ELAPSED" -ge "$TIMER_MAX_MINUTES" ]; then
+                ACTION="force-stop"
+              else
+                ACTION="none"
+              fi
+            else
+              if [ "$TIMER_ENABLED" != "true" ]; then
+                ACTION="none"
+                echo "ℹ الجدولة معطّلة (TIMER_ENABLED≠true)"
+              else
+                H="${{ steps.state.outputs.hour }}"
+                if [ "$H" -ge "$TIMER_START_HOUR" ] && [ "$H" -lt "$TIMER_STOP_HOUR" ]; then
+                  ACTION="start"
+                else
+                  ACTION="none"
+                  echo "ℹ خارج ساعات التشغيل ($TIMER_START_HOUR → $TIMER_STOP_HOUR)"
+                fi
+              fi
+            fi
+          fi
+          echo "action=$ACTION" >> "$GITHUB_OUTPUT"
+          echo "▸ القرار: $ACTION"
+
+      - name: Start server
+        if: steps.decide.outputs.action == 'start'
+        run: |
+          set -euo pipefail
+          DURATION="${{ inputs.duration_minutes || env.TIMER_DURATION }}"
+          [ "$DURATION" -gt 330 ] && DURATION=330
+          ONLINE="${{ inputs.online_mode }}"
+          MAXP="${{ inputs.max_players || env.TIMER_MAX_PLAYERS }}"
+          echo "▸ تشغيل السيرفر لمدة $DURATION دقيقة"
+          gh workflow run "$WORKFLOW_FILE" --repo "$TARGET_REPO" --ref "$TARGET_BRANCH" \
+            -f duration_minutes="$DURATION" \
+            -f online_mode="${ONLINE:-$TIMER_ONLINE_MODE}" \
+            -f max_players="$MAXP" \
+            -f persist_world=true
+          echo "✔ أُرسل طلب التشغيل" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remote graceful stop
+        if: steps.decide.outputs.action == 'stop'
+        run: |
+          set -euo pipefail
+          # السيرفر نفسه يراقب هذا المتغيّر ويُغلق بأمان (مع حفظ العالم)
+          if gh api -X PATCH "repos/$TARGET_REPO/actions/variables/MC_STOP" \
+               -f name=MC_STOP -f value=1 >/dev/null 2>&1; then :; else
+            gh api -X PUT "repos/$TARGET_REPO/actions/variables" -f name=MC_STOP -f value=1 >/dev/null
+          fi
+          echo "✔ طُلب إيقاف لطيف — سيتحوّل لإغلاق آمن خلال دقيقة تقريبًا"
+          echo "### 🛑 طُلب الإيقاف اللطيف" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Extend session
+        if: steps.decide.outputs.action == 'extend'
+        run: |
+          set -euo pipefail
+          if gh api -X PATCH "repos/$TARGET_REPO/actions/variables/MC_EXTEND" \
+               -f name=MC_EXTEND -f value=1 >/dev/null 2>&1; then :; else
+            gh api -X PUT "repos/$TARGET_REPO/actions/variables" -f name=MC_EXTEND -f value=1 >/dev/null
+          fi
+          if [ "${{ steps.state.outputs.running }}" != "true" ]; then
+            echo "::warning::لا يوجد سيرفر يعمل — لن يؤثر التمديد"
+          fi
+          echo "### ⏱️ طُلب تمديد 120 دقيقة" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Force stop (over max duration)
+        if: steps.decide.outputs.action == 'force-stop'
+        run: |
+          set -euo pipefail
+          echo "⚠ التشغيل #${{ steps.state.outputs.run_id }} تجاوز $TIMER_MAX_MINUTES دقيقة — إلغاء"
+          gh run cancel "${{ steps.state.outputs.run_id }}" --repo "$TARGET_REPO" || true
+          echo "### ⏹️ أُلغي التشغيل (تجاوز الحد الأقصى)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Status report
+        if: always()
+        run: |
+          {
+            echo "## 🎛️ لوحة التحكم"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| كان يعمل | ${{ steps.state.outputs.running }} |"
+            echo "| رقم التشغيل | #${{ steps.state.outputs.run_id || '—' }} |"
+            echo "| مضى | ${{ steps.state.outputs.elapsed || 0 }} دقيقة |"
+            echo "| القرار | \`${{ steps.decide.outputs.action }}\` |"
+            echo "| الجدولة | $TIMER_ENABLED ($TIMER_START_HOUR→$TIMER_STOP_HOUR $TIMER_TZ) |"
+          } >> "$GITHUB_STEP_SUMMARY"

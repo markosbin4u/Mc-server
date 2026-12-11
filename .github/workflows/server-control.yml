@@ -62,6 +62,7 @@ env:
   TIMER_DURATION: ${{ vars.TIMER_DURATION || '300' }}
   TIMER_ONLINE_MODE: ${{ vars.TIMER_ONLINE_MODE || 'true' }}
   TIMER_MAX_PLAYERS: ${{ vars.TIMER_MAX_PLAYERS || '10' }}
+  TIMER_AUTO_RESTART: ${{ vars.TIMER_AUTO_RESTART || 'true' }}
   WORKFLOW_FILE: minecraft.yml
   GH_TOKEN: ${{ github.token }}
 
@@ -146,7 +147,8 @@ jobs:
             -f duration_minutes="$DURATION" \
             -f online_mode="${ONLINE:-$TIMER_ONLINE_MODE}" \
             -f max_players="$MAXP" \
-            -f persist_world=true
+            -f persist_world=true \
+            -f auto_restart="${TIMER_AUTO_RESTART}"
           echo "✔ أُرسل طلب التشغيل" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remote graceful stop

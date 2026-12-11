@@ -3,23 +3,39 @@
 # الصيغ المدعومة:
 #   modrinth:<slug>                       → أحدث إصدار متوافق مع نسخة السيرفر
 #   modrinth:<slug>@<version>             → إصدار محدد من Modrinth
-#   hangar:<author>/<project>             → من Hangar (PaperMC)
 #   url:<https://.../plugin.jar>          → رابط مباشر لملف jar
 #
-# المصادر الرسمية فقط. راجع توافق البلجن مع نسخة ماين كرافت قبل التفعيل.
+# المصادر الرسمية فقط. مانعشّر أي شيء خارج Modrinth/Hangar/روابط موثوقة.
 
-# ⚡ أداء ومراقبة (متوافق مع معظم النسخ)
-modrinth:spark
-
-# 🔁 دعم عملاء بإصدارات أقدم/أحدث (مفيد جدًا لأن نسخة السيرفر جديدة)
+# ─────────────────────────────────────────────────────────────
+# 🔁 دعم «كل إصدارات العملاء» (الهدف الأساسي)
+#    ViaVersion     : عملاء أحدث من السيرفر
+#    ViaBackwards   : عملاء أقدم من السيرفر (نزولًا إلى 1.10)
+#    ViaRewind      : عملاء 1.8 / 1.7.x
+#    بهذه الثلاثة يستطيع أي لاعب تقريبًا الدخول على سيرفر 1.21.3
+# ─────────────────────────────────────────────────────────────
 modrinth:viaversion
 modrinth:viabackwards
+modrinth:viarewind
 
-# 🌍 تسريع توليد العالم (Chunky) — شغّله ثم /chunky start
-#modrinth:chunky
+# ⚡ أداء ومراقبة
+modrinth:spark
 
-# 🧰 أساسيات السيرفر (تُحدّث دوريًا، تأكد من الدعم لنسخة 26.x)
-#modrinth:luckperms
-#modrinth:essentialsx
-#modrinth:worldguard
-#modrinth:placeholderapi
+# 🌍 توليد مسبق للعالم (أسرع بكثير عند اللاعبين) — بعد التشغيل: /chunky start
+modrinth:chunky
+
+# 🛏️ دعم عملاء Bedrock (الهاتف/الكونسول/Windows PE)
+#    يحتاج نفق UDP لمنفذ 19132 — playit TCP فقط افتراضيًا.
+#    لو أردت تفعيلها: فعّل UDP tunnel في playit.gg ثم أزل التعليق:
+#modrinth:geyser
+#modrinth:floodgate
+
+# ─────────────────────────────────────────────────────────────
+# 🧰 إضافات شائعة (فعّلها حسب حاجتك)
+# ─────────────────────────────────────────────────────────────
+#modrinth:luckperms        # صلاحيات ورتب
+#modrinth:essentialsx      # أوامر اللاعبين (home/tpa/warp)
+#modrinth:worldguard       # حماية المناطق
+#modrinth:worldedit        # بناء سريع
+#modrinth:placeholderapi   # مطلوب لبعض البلجنات
+#modrinth:discordsrv       # ربط السيرفر بديسكورد

@@ -37,6 +37,15 @@ on:
         description: "استعادة العالم من artifact سابق (اكتب اسمه كما يظهر في صفحة Artifacts، أو اتركه فارغًا)"
         required: false
         default: ""
+      auto_restart:
+        description: "إعادة تشغيل تلقائية عند انتهاء المدة (سلسلة جلسات متصلة = مدة أطول)"
+        required: false
+        type: boolean
+        default: true
+      chain_depth:
+        description: "داخلي: رقم الجلسة في السلسلة (لا تعدّله يدويًا)"
+        required: false
+        default: "0"
       playit_address:
         description: "اختياري: عنوان playit الثابت إن كان لديك (مثال: xyz.joinmc.link) لو أردت الإعلان عنه مسبقًا"
         required: false
@@ -52,12 +61,17 @@ permissions:
   actions: write   # لازم لقراءة/تصفير متغيّرات التحكّم عن بُعد (MC_STOP / MC_EXTEND)
 
 env:
-  MC_VERSION: "26.3"                 # نسخة Minecraft (نسخ 2026 وما بعدها: 26.1, 26.2, 26.3 …)
+  MC_VERSION: "1.21.3"               # نسخة Minecraft (1.20.5 → 1.21.11 تعمل على Java 21)
   SERVER_TYPE: "PAPER"               # PAPER / PURPUR / VANILLA
-  JAVA_VERSION: "25"                 # Paper 26.x يتطلب Java 25
-  MEMORY: "5G"                       # ذاكرة السيرفر (public repo runner = 16GB RAM)
+  MEMORY: "10G"                      # ذاكرة السيرفر (runner عام = 16GB RAM، الأقصى الآمن ~12G)
   MC_PORT: "25565"
+  VIEW_DISTANCE: "7"                 # مدى الرؤية (كل +1 يكلّف أداءً كبيرًا)
+  SIMULATION_DISTANCE: "5"           # محاكاة الكيانات
+  FREE_DISK_GB: "32"                 # هدف المساحة الحرة على القرص (الأصل ~14G مجانية)
+  MAX_CHAIN: "8"                     # أقصى عدد جلسات متصلة في سلسلة إعادة التشغيل
   SESSION_MINUTES: ${{ inputs.duration_minutes || '300' }}
+  AUTO_RESTART: ${{ inputs.auto_restart == false && 'false' || 'true' }}
+  CHAIN_DEPTH: ${{ inputs.chain_depth || '0' }}
   ONLINE_MODE: ${{ inputs.online_mode == false && 'false' || 'true' }}
   MAX_PLAYERS: ${{ inputs.max_players || '10' }}
   PERSIST_WORLD: ${{ inputs.persist_world == false && 'false' || 'true' }}
@@ -77,12 +91,60 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # ─────────────── 1) Java 25 ───────────────
-      - name: Install Java ${{ env.JAVA_VERSION }} (Temurin)
+      # ─────────────── 0) مساحة القرص (هدف 32GB حرة) ───────────────
+      # runners العامة تأتي بأدوات ثقيلة (Android SDK, .NET, Haskell…) لا نحتاجها
+      - name: Free disk space (~30GB)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+          tool-cache: false
+      - name: Disk report
+        run: |
+          set -euo pipefail
+          AVAIL="$(df -BG --output=avail / | tail -1 | tr -dc '0-9')"
+          echo "▸ المساحة الحرة على القرص: ${AVAIL}GB (الهدف ${FREE_DISK_GB}GB)"
+          df -h / | tail -1
+          if [ "$AVAIL" -lt "$FREE_DISK_GB" ]; then
+            echo "::warning::المساحة الحرة ${AVAIL}GB أقل من الهدف ${FREE_DISK_GB}GB — السيرفر سيعمل لكن مساحة العالم محدودة"
+          fi
+
+      # ─────────────── 1) Java المناسب لنسخة اللعبة ───────────────
+      - name: Resolve required Java version
+        id: java
+        run: |
+          set -euo pipefail
+          V="$MC_VERSION"
+          MAJOR_MINOR="$(echo "$V" | cut -d. -f1)"
+          if [ "$MAJOR_MINOR" -ge 26 ] 2>/dev/null; then
+            JV=25   # Paper 26.x
+          elif [ "$V" = "latest" ]; then
+            JV=25
+          else
+            MINOR="$(echo "$V" | cut -d. -f2)"
+            PATCH="$(echo "$V" | cut -d. -f3)"
+            if [ "$MINOR" -ge 20 ] && { [ "$MINOR" -gt 20 ] || [ "${PATCH:-0}" -ge 5 ]; }; then
+              JV=21   # 1.20.5 → 1.21.11
+            elif [ "$MINOR" -ge 17 ]; then
+              JV=17   # 1.17 → 1.20.4
+            elif [ "$MINOR" -eq 16 ]; then
+              JV=8
+            else
+              JV=8
+            fi
+          fi
+          echo "version=$JV" >> "$GITHUB_OUTPUT"
+          echo "▸ Minecraft $V يحتاج Java $JV"
+
+      - name: Install Java (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: ${{ env.JAVA_VERSION }}
+          java-version: ${{ steps.java.outputs.version }}
       - name: Java version
         run: java -version
 
@@ -122,6 +184,18 @@ jobs:
 
       - name: Unpack restored world
         if: env.RESTORE_ARTIFACT != ''
+        run: bash "$SCRIPTS/restore-world.sh" artifacts "$MC_DIR"
+
+      - name: Reuse world from previous session (chain)
+        if: env.CHAIN_DEPTH != '0'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: world-*
+          merge-multiple: true
+          path: artifacts
+
+      - name: Unpack chained world
+        if: env.CHAIN_DEPTH != '0'
         run: bash "$SCRIPTS/restore-world.sh" artifacts "$MC_DIR"
 
       # ─────────────── 6) إعدادات السيرفر ───────────────
@@ -210,6 +284,32 @@ jobs:
             echo "## 💾 العالم محفوظ"
             echo "الـ artifact: \`world-${{ github.run_id }}\` (متاح 7 أيام)"
             echo "لاستخدامه في تشغيل قادم: ضع هذا الاسم في **restore_world_artifact**."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      # ─────────────── 10) سلسلة الجلسات (مدة أطول) ───────────────
+      # GitHub يحدّ التشغيل الواحد بـ 350 دقيقة؛ نشغّل جلسة جديدة تلقائيًا
+      # بنفس العالم (artifact) حتى MAX_CHAIN جلسات = حتى ~44 ساعة متصلة.
+      - name: Auto-restart (chain next session)
+        if: always() && env.AUTO_RESTART == 'true' && env.CHAIN_DEPTH < env.MAX_CHAIN && env.RESTORE_ARTIFACT == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NEXT_DEPTH=$(( CHAIN_DEPTH + 1 ))
+          echo "▸ جدولة الجلسة التالية (${NEXT_DEPTH}/${MAX_CHAIN}) — نفس العالم"
+          gh workflow run minecraft.yml \
+            --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f duration_minutes="$SESSION_MINUTES" \
+            -f online_mode="$ONLINE_MODE" \
+            -f max_players="$MAX_PLAYERS" \
+            -f persist_world=true \
+            -f auto_restart=true \
+            -f chain_depth="$NEXT_DEPTH"
+          {
+            echo ""
+            echo "### 🔁 الجلسة التالية مجدولة"
+            echo "الجلسة ${NEXT_DEPTH} من ${MAX_CHAIN} — ستبدأ خلال دقيقة تقريبًا بنفس العالم."
+            echo "لإيقاف السلسلة: شغّل **Server Control** بـ action=\`stop\` أو ألغِ التشغيلات القادمة."
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
       - name: Final status

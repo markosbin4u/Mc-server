@@ -23,6 +23,13 @@ CONSOLE="$DIR/logs/console.log"
 : > "$CONSOLE"
 
 # ── إعدادات JVM: Aikar's flags (مُحسّنة لـ Minecraft) ──
+# ملاحظة: الذاكرة الكبيرة (>8G) تحتاج تحديثات أداء إضافية للحفاظ على استقرار الـ tick
+OPT_FLAGS=()
+MEM_NUM="${MEMORY%G}"
+if [ "${MEM_NUM:-0}" -gt 8 ] 2>/dev/null; then
+  OPT_FLAGS+=(-XX:+UnlockDiagnosticVMOptions -XX:+AlwaysActAsServerClassMachine -XX:+UseStringDeduplication)
+fi
+
 JAVA_FLAGS=(
   -Xms"$MEMORY" -Xmx"$MEMORY"
   -XX:+UseG1GC
@@ -74,7 +81,7 @@ rcon() {
 start_server() {
   : > "$CONSOLE"
   echo "▸ تشغيل Java $(java -version 2>&1 | head -1 | sed 's/.*version //;s/"//g') — الذاكرة $MEMORY"
-  java "${JAVA_FLAGS[@]}" -jar server.jar nogui >> "$CONSOLE" 2>&1 &
+  java "${JAVA_FLAGS[@]}" "${OPT_FLAGS[@]:-}" -jar server.jar nogui >> "$CONSOLE" 2>&1 &
   JAVA_PID=$!
 
   # بث السجل إلى مخرجات Actions

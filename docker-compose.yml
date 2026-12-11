@@ -12,7 +12,7 @@ x-common: &common
 services:
   minecraft:
     <<: *common
-    image: itzg/minecraft-server:java25
+    image: itzg/minecraft-server:java21   # 1.21.3 يحتاج Java 21 (لـ 26.x استخدم java25)
     container_name: mc-paper
     tty: true
     stdin_open: true
@@ -21,9 +21,9 @@ services:
     environment:
       EULA: "TRUE"
       TYPE: "${SERVER_TYPE:-PAPER}"
-      VERSION: "${MC_VERSION:-26.3}"
+      VERSION: "${MC_VERSION:-1.21.3}"
       PAPER_BUILD: "${PAPER_BUILD:-latest}"
-      MEMORY: "${MEMORY:-4G}"
+      MEMORY: "${MEMORY:-8G}"
       ONLINE_MODE: "${ONLINE_MODE:-TRUE}"
       MAX_PLAYERS: "${MAX_PLAYERS:-10}"
       MOTD: "${MOTD:-§6Mine§fCraft §7| Docker §8| §aPaper}"
@@ -34,7 +34,7 @@ services:
       RCON_PASSWORD: "${RCON_PASSWORD:-changeme}"
       SPAWN_PROTECTION: "0"
       # بلجنات تُنزَّل تلقائيًا (slug من Modrinth) — افصل بينها بفواصل
-      MODRINTH_PROJECTS: "${MODRINTH_PROJECTS:-spark,viaversion,viabackwards}"
+      MODRINTH_PROJECTS: "${MODRINTH_PROJECTS:-viaversion,viabackwards,viarewind,spark,chunky}"
       # حفظ تلقائي للعالم كل 5 دقائق anti-crash
       ENABLE_ROLLING_LOGS: "true"
       TZ: "${TZ:-Africa/Algiers}"

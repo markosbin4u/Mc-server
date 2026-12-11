@@ -1,0 +1,63 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  نسخة محلية (جهازك / VPS) من نفس السيرفر — صفحة الحقيقة النهائية
+#  التشغيل:  cp .env.example .env  (املأ PLAYIT_SECRET)  ثم  docker compose up -d
+#
+#  • minecraft: صورة itzg/minecraft-server الرسمية (Paper تلقائيًا)
+#  • playit:    نفق playit.gg —— يعمل بشبكة حاوية السيرفر (container:) فيرى 25565 كأنه localhost
+# ─────────────────────────────────────────────────────────────────────────────
+x-common: &common
+  restart: unless-stopped
+  stop_grace_period: 60s
+
+services:
+  minecraft:
+    <<: *common
+    image: itzg/minecraft-server:java25
+    container_name: mc-paper
+    tty: true
+    stdin_open: true
+    ports:
+      - "${MC_PORT:-25565}:25565"
+    environment:
+      EULA: "TRUE"
+      TYPE: "${SERVER_TYPE:-PAPER}"
+      VERSION: "${MC_VERSION:-26.3}"
+      PAPER_BUILD: "${PAPER_BUILD:-latest}"
+      MEMORY: "${MEMORY:-4G}"
+      ONLINE_MODE: "${ONLINE_MODE:-TRUE}"
+      MAX_PLAYERS: "${MAX_PLAYERS:-10}"
+      MOTD: "${MOTD:-§6Mine§fCraft §7| Docker §8| §aPaper}"
+      DIFFICULTY: "${DIFFICULTY:-normal}"
+      VIEW_DISTANCE: "${VIEW_DISTANCE:-8}"
+      SIMULATION_DISTANCE: "${SIMULATION_DISTANCE:-6}"
+      ENABLE_RCON: "true"
+      RCON_PASSWORD: "${RCON_PASSWORD:-changeme}"
+      SPAWN_PROTECTION: "0"
+      # بلجنات تُنزَّل تلقائيًا (slug من Modrinth) — افصل بينها بفواصل
+      MODRINTH_PROJECTS: "${MODRINTH_PROJECTS:-spark,viaversion,viabackwards}"
+      # حفظ تلقائي للعالم كل 5 دقائق anti-crash
+      ENABLE_ROLLING_LOGS: "true"
+      TZ: "${TZ:-Africa/Algiers}"
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "mc-health"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+
+  playit:
+    <<: *common
+    image: ghcr.io/playit-cloud/playit-agent:latest
+    container_name: mc-playit
+    # يشارك شبكة السيرفر → 127.0.0.1:25565 من داخل الحاوية = منفذ السيرفر فعلًا
+    network_mode: "service:minecraft"
+    depends_on:
+      minecraft:
+        condition: service_healthy
+    environment:
+      SECRET_KEY: "${PLAYIT_SECRET:?ضع PLAYIT_SECRET في ملف .env}"
+      PLAYIT_LOG: info
+    volumes:
+      - ./playit-data:/var/lib/playit

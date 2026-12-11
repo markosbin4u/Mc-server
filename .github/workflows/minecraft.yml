@@ -1,0 +1,217 @@
+name: Minecraft Server
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  سيرفر Paper داخل GitHub Actions + نفق playit.gg
+#
+#  التشغيل: Actions ← Minecraft Server ← Run workflow
+#  المتغيرات: مدة التشغيل، نوع اللعب (online/offline)، عدد اللاعبين، نسخة البذرة
+#  عنوان الانضمام يظهر في: ملخّص التشغيل (Summary) + سجل خطوة "show join address"
+#
+#  ⚠️ GitHub Actions ليست استضافة دائمة: السيرفر يعمل فقط أثناء التشغيل،
+#     والحد الأقصى 350 دقيقة للتشغيل الواحد (الافتراضي هنا 300).
+#  ⚠️ العالم يُحفظ كـ artifact في نهاية التشغيل (إذا كان WORLD_PERSIST=true).
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: "مدة بقاء السيرفر شغّالًا (بالدقائق، 5 → 330)"
+        required: false
+        default: "300"
+      online_mode:
+        description: "التحقق من حسابات Minecraft الأصلية (true) أو السماح بأي اسم (false)"
+        required: false
+        type: boolean
+        default: true
+      max_players:
+        description: "أقصى عدد لاعبين في نفس الوقت"
+        required: false
+        default: "10"
+      persist_world:
+        description: "حفظ العالم كـ artifact بعد إغلاق السيرفر"
+        required: false
+        type: boolean
+        default: true
+      restore_world_artifact:
+        description: "استعادة العالم من artifact سابق (اكتب اسمه كما يظهر في صفحة Artifacts، أو اتركه فارغًا)"
+        required: false
+        default: ""
+      playit_address:
+        description: "اختياري: عنوان playit الثابت إن كان لديك (مثال: xyz.joinmc.link) لو أردت الإعلان عنه مسبقًا"
+        required: false
+        default: ""
+
+# تشغيل واحد فقط في نفس الوقت (لتفادي تنافس أسرار playit + منافذ النفق)
+concurrency:
+  group: minecraft-server
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write   # لازم لقراءة/تصفير متغيّرات التحكّم عن بُعد (MC_STOP / MC_EXTEND)
+
+env:
+  MC_VERSION: "26.3"                 # نسخة Minecraft (نسخ 2026 وما بعدها: 26.1, 26.2, 26.3 …)
+  SERVER_TYPE: "PAPER"               # PAPER / PURPUR / VANILLA
+  JAVA_VERSION: "25"                 # Paper 26.x يتطلب Java 25
+  MEMORY: "5G"                       # ذاكرة السيرفر (public repo runner = 16GB RAM)
+  MC_PORT: "25565"
+  SESSION_MINUTES: ${{ inputs.duration_minutes || '300' }}
+  ONLINE_MODE: ${{ inputs.online_mode == false && 'false' || 'true' }}
+  MAX_PLAYERS: ${{ inputs.max_players || '10' }}
+  PERSIST_WORLD: ${{ inputs.persist_world == false && 'false' || 'true' }}
+  RESTORE_ARTIFACT: ${{ inputs.restore_world_artifact || '' }}
+  EXPECTED_URL: ${{ inputs.playit_address || '' }}
+  PAPER_API: "https://fill.papermc.io/v3"
+  UA: "markosbin-mc-server/1.0 (+https://github.com/markosbin4u/Mc-server)"
+
+jobs:
+  server:
+    name: Paper ${{ inputs.duration_minutes || '300' }}m
+    # مستضيفو GitHub: أجدد صورة Ubuntu 24.04 فيها Java 21 افتراضيًا، ولهذا نثّبت Java 25 (Temurin)
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ─────────────── 1) Java 25 ───────────────
+      - name: Install Java ${{ env.JAVA_VERSION }} (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - name: Java version
+        run: java -version
+
+      # ─────────────── 2) سكربتات المشروع ───────────────
+      - name: Load scripts & templates
+        run: |
+          chmod +x scripts/*.sh
+          echo "SCRIPTS=$GITHUB_WORKSPACE/scripts" >> "$GITHUB_ENV"
+          echo "TEMPLATES=$GITHUB_WORKSPACE/templates" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq jq curl unzip
+
+      # ─────────────── 3) تنزيل Paper ───────────────
+      - name: Download ${{ env.SERVER_TYPE }}
+        run: |
+          bash "$SCRIPTS/download-server.sh" "$MC_VERSION" "$SERVER_TYPE" "$GITHUB_WORKSPACE/server.jar"
+
+      # ─────────────── 4) تجهيز مجلد التشغيل ───────────────
+      - name: Prepare server directory
+        run: |
+          mkdir -p run
+          cp server.jar run/server.jar
+          cp templates/*.properties run/
+          echo "MC_DIR=$GITHUB_WORKSPACE/run" >> "$GITHUB_ENV"
+          echo "eula=true" > run/eula.txt
+
+      # ─────────────── 5) استعادة العالم (اختياري) ───────────────
+      - name: Restore previous world
+        if: env.RESTORE_ARTIFACT != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.RESTORE_ARTIFACT }}
+          path: artifacts
+
+      - name: Unpack restored world
+        if: env.RESTORE_ARTIFACT != ''
+        run: bash "$SCRIPTS/restore-world.sh" artifacts "$MC_DIR"
+
+      # ─────────────── 6) إعدادات السيرفر ───────────────
+      - name: Configure server
+        run: |
+          bash "$SCRIPTS/configure-server.sh" \
+            "$MC_DIR" \
+            "$ONLINE_MODE" \
+            "$MAX_PLAYERS" \
+            "$MC_PORT"
+          echo "──── server.properties (أهم القيم) ────"
+          grep -E '^(online-mode|max-players|server-port|motd|difficulty|view-distance|simulation-distance|max-tick-time|enable-rcon|white-list|spawn-protection|level-seed)=' "$MC_DIR/server.properties" || true
+
+      # إشارات التحكّم: نبدأ كل تشغيل بقيم نظيفة
+      # (SPAWN_TOKEN يُرسل للسيرفر ليفهم أن هذه جلسة جديدة فيتجاهل إشارات قديمة)
+      - name: Prepare session signals
+        run: |
+          set -euo pipefail
+          touch "run/.session-$(date -u +%s)"
+          echo "SPAWN_TOKEN=$(date -u +%s)-${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
+
+      # ─────────────── 7) نفق playit.gg ───────────────
+      - name: Start playit.gg tunnel
+        id: tunnel
+        env:
+          PLAYIT_SECRET: ${{ secrets.PLAYIT_SECRET }}
+        run: |
+          if [ -z "${PLAYIT_SECRET:-}" ]; then
+            echo "::error::السر PLAYIT_SECRET غير مضاف. أضفه من Settings → Secrets and variables → Actions"
+            echo "### ❌ نفق playit.gg غير مهيّأ" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          bash "$SCRIPTS/start-tunnel.sh" "$MC_PORT" "$GITHUB_WORKSPACE/playit"
+
+      - name: Show join address
+        run: |
+          bash "$SCRIPTS/show-address.sh" "$GITHUB_WORKSPACE/playit" "$EXPECTED_URL"
+
+      # ─────────────── 8) تشغيل السيرفر ───────────────
+      - name: Start & supervise Minecraft server
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO_OVERRIDE: ${{ github.repository }}
+        run: |
+          bash "$SCRIPTS/run-server.sh" \
+            "$MC_DIR" \
+            "$SESSION_MINUTES" \
+            "$MEMORY" \
+            "$MC_PORT" \
+            "$GITHUB_REPOSITORY"
+
+      # ─────────────── 9) الإغلاق والحفظ ───────────────
+      - name: Stop tunnel
+        if: always()
+        run: bash "$SCRIPTS/stop-tunnel.sh" "$GITHUB_WORKSPACE/playit"
+
+      - name: Collect world & logs
+        if: always()
+        run: bash "$SCRIPTS/collect-world.sh" "$MC_DIR" "$GITHUB_WORKSPACE/out" "$PERSIST_WORLD"
+
+      - name: Upload world artifact
+        if: always() && env.PERSIST_WORLD == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: world-${{ github.run_id }}
+          path: out/*.zip
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ github.run_id }}
+          path: |
+            out/latest.log
+            out/playit.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Show world download
+        if: always() && env.PERSIST_WORLD == 'true'
+        run: |
+          {
+            echo ""
+            echo "## 💾 العالم محفوظ"
+            echo "الـ artifact: \`world-${{ github.run_id }}\` (متاح 7 أيام)"
+            echo "لاستخدامه في تشغيل قادم: ضع هذا الاسم في **restore_world_artifact**."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      - name: Final status
+        if: always()
+        run: bash "$SCRIPTS/final-status.sh"
